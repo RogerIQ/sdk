@@ -54,6 +54,14 @@ export class IntegrationsResource {
     return data;
   }
 
+  async connect(provider: string, config: Record<string, unknown>): Promise<Integration> {
+    const { data } = await this.http.post<Integration>(
+      `/api/v1/projects/${this.projectId}/integrations/${provider}/connect`,
+      config,
+    );
+    return data;
+  }
+
   async updateLifecycle(provider: string, body: UpdateLifecycleBody): Promise<Integration | null> {
     const { data } = await this.http.patch<Integration | null>(
       `/api/v1/projects/${this.projectId}/integrations/${provider}/lifecycle`,

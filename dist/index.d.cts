@@ -1,7 +1,9 @@
-type Channel = "email" | "chat" | "slack" | "discord" | "telegram" | "api" | "widget";
-type ConversationStatus = "open" | "snoozed" | "resolved" | "closed";
+type ConversationChannel = "email" | "chat" | "widget" | "slack" | "discord" | "telegram" | "api" | "form" | "sms" | "whatsapp" | "facebook" | "instagram" | "twitter" | "voice";
+/** Backwards-compatible alias for ConversationChannel. */
+type Channel = ConversationChannel;
+type ConversationStatus = "open" | "pending" | "snoozed" | "resolved" | "closed" | "spam" | "deleted";
 type Priority = "low" | "normal" | "high" | "urgent";
-type AgentMode = "autopilot" | "copilot" | "assist";
+type AgentMode = "autopilot" | "copilot" | "assist" | "off";
 type ArticleStatus = "draft" | "published" | "archived";
 type Scope = "read" | "write" | "admin" | string;
 type IntegrationStatus = "active" | "paused" | "disconnected" | "error";
@@ -12,10 +14,11 @@ interface Conversation {
     subject: string | null;
     status: ConversationStatus;
     priority: Priority;
-    channel: Channel;
+    channel: ConversationChannel;
     assigned_to: string | null;
     tags: string[];
     ai_resolved: boolean;
+    snoozed_until?: string | null;
     created_at: string;
     updated_at: string;
 }
@@ -91,6 +94,141 @@ interface AgentStatus {
         cost_usd: number;
     };
 }
+interface AgentModelInfo {
+    id: string;
+    name: string;
+    provider: string;
+    contextLength?: number;
+    context_length?: number;
+    inputPrice?: number;
+    outputPrice?: number;
+    [extra: string]: unknown;
+}
+type AgentStreamEvent = {
+    type: "chunk";
+    content: string;
+    raw?: Record<string, unknown>;
+} | {
+    type: "tool_status";
+    toolName: string;
+    status: "running" | "executed" | "pending_approval" | "failed" | string;
+    detail?: string;
+    actionId?: string;
+    raw?: Record<string, unknown>;
+} | {
+    type: "done";
+    content: string;
+    message_id?: string;
+    confidence?: number;
+    raw?: Record<string, unknown>;
+} | {
+    type: "error";
+    error: string;
+    code?: string;
+    raw?: Record<string, unknown>;
+};
+interface AiDraftSource {
+    title: string;
+    snippet?: string | null;
+    [extra: string]: unknown;
+}
+interface AiDraft {
+    id: string;
+    conversation_id: string;
+    content: string;
+    confidence: number | null;
+    model: string | null;
+    status: "pending" | "approved" | "discarded" | string;
+    sources: AiDraftSource[];
+    created_at: string;
+    [extra: string]: unknown;
+}
+interface ProjectMemoryEntry {
+    id: string;
+    project_id?: string;
+    title: string;
+    content: string;
+    category?: string | null;
+    status?: "active" | "pending" | string;
+    created_at?: string;
+    updated_at?: string;
+    [extra: string]: unknown;
+}
+interface CustomerMemory {
+    contact_id?: string;
+    project_id?: string;
+    preferences?: Record<string, string>;
+    technical_context?: Record<string, string>;
+    history_summary?: string | null;
+    notes?: Array<string | {
+        id?: string;
+        note: string;
+        created_at?: string;
+    }>;
+    updated_at?: string;
+    [extra: string]: unknown;
+}
+interface PendingApproval {
+    id: string;
+    project_id?: string;
+    integration_id?: string;
+    conversation_id?: string | null;
+    action_type?: string;
+    action_params?: Record<string, unknown>;
+    provider?: string | null;
+    triggered_by?: string | null;
+    status: "pending" | "executing" | "executed" | "rejected" | "failed" | string;
+    approved_by?: string | null;
+    result?: unknown;
+    error_message?: string | null;
+    parameters?: Record<string, unknown>;
+    reason?: string | null;
+    created_at?: string;
+    updated_at?: string;
+    [extra: string]: unknown;
+}
+interface AnalyticsOverview {
+    period_days?: number;
+    days?: number;
+    start_date?: string;
+    end_date?: string;
+    conversations?: {
+        total: number;
+        open: number;
+        pending: number;
+        snoozed: number;
+        resolved: number;
+        closed: number;
+        ai_resolved: number;
+    };
+    resolution_rate?: number;
+    ai_resolution_rate?: number;
+    avg_first_response_seconds?: number | null;
+    avg_resolution_seconds?: number | null;
+    csat?: {
+        avg_score: number | null;
+        total_surveys: number;
+        total_responses: number;
+        response_rate: number;
+        distribution: Record<number, number>;
+    };
+    ai_usage?: {
+        calls: number;
+        cost_usd: number;
+    };
+    daily_volume?: Array<{
+        date: string;
+        conversations: number;
+        resolved: number;
+        ai_resolved: number;
+    }>;
+    total_conversations?: number;
+    open_conversations?: number;
+    resolved_conversations?: number;
+    ai_resolved_conversations?: number;
+    csat_average?: number | null;
+    [extra: string]: unknown;
+}
 interface Integration {
     id: string;
     provider: string;
@@ -132,18 +270,15 @@ interface RequestMeta {
 }
 type RequestInitLike = Omit<RequestInit, "body" | "method">;
 
-/**
- * Low-level HTTP wrapper used by every resource client.
- *
- * - Adds X-API-Key + User-Agent.
- * - Surfaces request_id, rate-limit headers, and structured errors.
- * - Auto-retries once on 429 when the server-suggested delay is short.
- */
 interface HttpClientOptions {
     apiKey: string;
     apiBase: string;
     fetch?: typeof fetch;
     userAgent?: string;
+    /** Maximum retries on 429 / transient 5xx / network errors (default: 2). */
+    maxRetries?: number;
+    /** Per-attempt request timeout in milliseconds (default: 30000). */
+    timeoutMs?: number;
     /**
      * Called for every successful response. Useful for logging request IDs or
      * watching rate-limit headroom in agent loops.
@@ -154,12 +289,18 @@ interface RequestOptions {
     query?: Record<string, unknown>;
     signal?: AbortSignal;
     headers?: Record<string, string>;
+    /** Override per-request timeout in milliseconds. */
+    timeoutMs?: number;
+    /** Override per-request max retries. */
+    maxRetries?: number;
 }
 declare class HttpClient {
     private apiKey;
     private apiBase;
     private fetchFn;
     private userAgent;
+    private maxRetries;
+    private timeoutMs;
     private onResponse?;
     constructor(opts: HttpClientOptions);
     request<T>(method: string, path: string, body?: unknown, opts?: RequestOptions): Promise<{
@@ -192,6 +333,11 @@ declare class HttpClient {
         meta: RequestMeta;
         raw: unknown;
     }>;
+    /** Opens a streaming request (e.g. SSE) and returns the raw Response without buffering the body. */
+    stream(method: string, path: string, body?: unknown, opts?: RequestOptions): Promise<{
+        response: Response;
+        meta: RequestMeta;
+    }>;
     private buildUrl;
     private metaFromResponse;
 }
@@ -219,6 +365,7 @@ interface UpdateConversationBody {
     priority?: Priority;
     assigned_to?: string;
     tags?: string[];
+    snoozed_until?: string;
 }
 interface SendMessageBody {
     content: string;
@@ -236,13 +383,22 @@ declare class ConversationsResource {
     create(body?: CreateConversationBody): Promise<Conversation>;
     update(id: string, body: UpdateConversationBody): Promise<Conversation>;
     resolve(id: string): Promise<Conversation>;
-    snooze(id: string): Promise<Conversation>;
+    snooze(id: string, until?: string | Date): Promise<Conversation>;
     assign(id: string, userId: string): Promise<Conversation>;
+    /** Walks every page of messages for a conversation; yields messages one at a time. */
+    listMessagesAll(conversationId: string, params?: {
+        cursor?: string;
+        limit?: number;
+    }): AsyncIterableIterator<Message>;
     messages: {
         list: (conversationId: string, params?: {
             cursor?: string;
             limit?: number;
         }) => Promise<PaginatedResult<Message>>;
+        listAll: (conversationId: string, params?: {
+            cursor?: string;
+            limit?: number;
+        }) => AsyncIterableIterator<Message>;
         send: (conversationId: string, body: SendMessageBody) => Promise<Message>;
     };
     reply(conversationId: string, content: string, opts?: {
@@ -299,17 +455,25 @@ interface SearchHit {
     score: number;
     [extra: string]: unknown;
 }
+interface IngestUrlBody {
+    url: string;
+    category?: string;
+    status?: ArticleStatus;
+}
 declare class KbResource {
     private http;
     private projectId;
     constructor(http: HttpClient, projectId: string);
     list(params?: ListArticlesParams): Promise<PaginatedResult<KbArticle>>;
+    /** Walks every page of KB articles; yields articles one at a time. */
+    listAll(params?: ListArticlesParams): AsyncIterableIterator<KbArticle>;
     get(id: string): Promise<KbArticle>;
     create(body: CreateArticleBody): Promise<KbArticle>;
     update(id: string, body: UpdateArticleBody): Promise<KbArticle>;
     delete(id: string): Promise<void>;
     publish(id: string): Promise<void>;
     search(query: string): Promise<SearchHit[]>;
+    ingestUrl(body: IngestUrlBody): Promise<KbArticle>;
 }
 
 interface AgentConfig {
@@ -324,18 +488,32 @@ interface UpdateAgentConfigBody {
     agent_mode?: AgentMode;
     ai_model?: string;
     confidence_threshold?: number;
+    tone?: string;
+    persona?: string;
     settings?: Record<string, unknown>;
+}
+interface AgentConfidenceDetails {
+    score: number;
+    tier?: string;
+    reasons?: string[];
+    factors?: string[];
+    shouldEscalate?: boolean;
+    shouldDowngrade?: boolean;
 }
 interface AgentRespondResult {
     content: string;
     content_html?: string;
-    confidence: number;
+    confidence: number | AgentConfidenceDetails;
     mode: AgentMode;
     effective_mode: AgentMode;
     message_created: boolean;
     message_id?: string;
     sources?: unknown[];
     usage?: Record<string, unknown>;
+}
+interface RespondStreamOptions {
+    modeOverride?: AgentMode;
+    signal?: AbortSignal;
 }
 declare class AgentResource {
     private http;
@@ -344,7 +522,11 @@ declare class AgentResource {
     status(): Promise<AgentStatus>;
     getConfig(): Promise<AgentConfig>;
     updateConfig(body: UpdateAgentConfigBody): Promise<void>;
+    models(): Promise<AgentModelInfo[]>;
+    knowledgeMap(): Promise<Record<string, unknown>>;
     respond(conversationId: string, modeOverride?: AgentMode): Promise<AgentRespondResult>;
+    /** Streams an AI agent response over Server-Sent Events with cross-chunk line buffering. */
+    respondStream(conversationId: string, opts?: RespondStreamOptions): AsyncGenerator<AgentStreamEvent>;
     classify(conversationId: string): Promise<Record<string, unknown>>;
     suggest(conversationId: string): Promise<{
         suggested_response: string;
@@ -399,6 +581,7 @@ declare class IntegrationsResource {
     browseCatalog(params?: BrowseCatalogParams): Promise<unknown>;
     getCatalogItem(provider: string): Promise<Record<string, unknown>>;
     getInstallUrl(provider: string): Promise<InstallUrlResponse>;
+    connect(provider: string, config: Record<string, unknown>): Promise<Integration>;
     updateLifecycle(provider: string, body: UpdateLifecycleBody): Promise<Integration | null>;
     disconnect(provider: string): Promise<void>;
 }
@@ -570,6 +753,67 @@ declare class BeaconsResource {
     }>;
 }
 
+interface ApproveDraftOptions {
+    edited_content?: string;
+    staff_email?: string;
+}
+interface DraftActionResult {
+    action?: string;
+    draft?: AiDraft;
+    message?: Message | null;
+    [extra: string]: unknown;
+}
+declare class DraftsResource {
+    private http;
+    private projectId;
+    constructor(http: HttpClient, projectId: string);
+    list(conversationId: string): Promise<AiDraft[]>;
+    generate(conversationId: string): Promise<AiDraft>;
+    approve(conversationId: string, draftId: string, opts?: ApproveDraftOptions): Promise<DraftActionResult>;
+    discard(conversationId: string, draftId: string): Promise<DraftActionResult>;
+}
+
+interface ListMemoryParams {
+    status?: "active" | "pending" | "all";
+}
+interface CreateMemoryBody {
+    title: string;
+    content: string;
+    category?: string;
+}
+declare class MemoryResource {
+    private http;
+    private projectId;
+    constructor(http: HttpClient, projectId: string);
+    list(params?: ListMemoryParams): Promise<ProjectMemoryEntry[]>;
+    create(body: CreateMemoryBody): Promise<ProjectMemoryEntry>;
+    delete(memoryId: string): Promise<void>;
+    getCustomer(contactId: string): Promise<CustomerMemory>;
+    addCustomerNote(contactId: string, note: string): Promise<Record<string, unknown>>;
+}
+
+interface ListApprovalsParams {
+    status?: "pending" | "executed" | "rejected" | "all";
+}
+declare class ApprovalsResource {
+    private http;
+    private projectId;
+    constructor(http: HttpClient, projectId: string);
+    list(params?: ListApprovalsParams): Promise<PendingApproval[]>;
+    approve(actionId: string): Promise<PendingApproval>;
+    reject(actionId: string, reason?: string): Promise<PendingApproval>;
+}
+
+interface AnalyticsOverviewParams {
+    days?: number;
+}
+declare class AnalyticsResource {
+    private http;
+    private projectId;
+    constructor(http: HttpClient, projectId: string);
+    overview(params?: AnalyticsOverviewParams): Promise<AnalyticsOverview>;
+}
+
 declare class RogerIQError extends Error {
     code: string;
     status: number;
@@ -586,7 +830,7 @@ declare class RogerIQError extends Error {
 }
 
 /**
- * Verify a RogerIQ webhook signature.
+ * Verify a RogerIQ webhook signature (with optional timestamp replay protection).
  *
  * Uses the Web Crypto API so it works in Node 18+, Cloudflare Workers,
  * Deno, and modern browsers without bringing in a crypto dependency.
@@ -597,9 +841,22 @@ declare class RogerIQError extends Error {
  *     rawBody,                        // string — the raw request body, NOT JSON-parsed
  *     req.headers["x-rogeriq-signature"],
  *     process.env.WEBHOOK_SECRET!,
+ *     { timestamp: req.headers["x-rogeriq-timestamp"], toleranceSeconds: 300 },
  *   );
  */
-declare function verifyWebhookSignature(payload: string, signature: string | null | undefined, secret: string): Promise<boolean>;
+interface VerifyWebhookOptions {
+    /**
+     * Optional timestamp value (e.g. X-RogerIQ-Timestamp header) as Unix seconds,
+     * Unix milliseconds, or ISO-8601 date string. When provided (including null),
+     * verification rejects expired or unparseable timestamps.
+     */
+    timestamp?: string | number | null;
+    /** Maximum allowed age / clock skew in seconds (default: 300). */
+    toleranceSeconds?: number;
+    /** Override current time in milliseconds (useful in tests). */
+    nowMs?: number;
+}
+declare function verifyWebhookSignature(payload: string, signature: string | null | undefined, secret: string, opts?: VerifyWebhookOptions): Promise<boolean>;
 /** Useful if you need to forward the signed body across services. */
 declare function signWebhookPayload(payload: string, secret: string): Promise<string>;
 
@@ -620,38 +877,48 @@ declare function signWebhookPayload(payload: string, secret: string): Promise<st
  * Webhook verification:
  *
  *   import { verifyWebhookSignature } from "@rogeriq/sdk";
- *   const ok = await verifyWebhookSignature(rawBody, sigHeader, secret);
+ *   const ok = await verifyWebhookSignature(rawBody, sigHeader, secret, {
+ *     timestamp: req.headers["x-rogeriq-timestamp"],
+ *   });
  */
 
 interface RogerIQOptions extends Omit<HttpClientOptions, "apiBase"> {
     /** Override only if you point at a non-production deployment. */
     apiBase?: string;
-    /** Default project for resource clients. Per-resource setProject() overrides. */
+    /** Default project for resource clients. Per-project scoping via roger.project(id) overrides. */
     projectId?: string;
     /** Default org for org-scoped resources (projects, keys). */
     orgId?: string;
+}
+interface ProjectScopedResources {
+    conversations: ConversationsResource;
+    contacts: ContactsResource;
+    kb: KbResource;
+    agent: AgentResource;
+    widget: WidgetResource;
+    integrations: IntegrationsResource;
+    webhooks: WebhooksResource;
+    forms: FormsResource;
+    beacons: BeaconsResource;
+    drafts: DraftsResource;
+    memory: MemoryResource;
+    approvals: ApprovalsResource;
+    analytics: AnalyticsResource;
+}
+interface OrgScopedResources {
+    projects: ProjectsResource;
 }
 declare class RogerIQ {
     private http;
     private defaultProjectId?;
     private defaultOrgId?;
+    private defaultProjectResources?;
+    private defaultOrgResources?;
     constructor(opts: RogerIQOptions);
-    /** Returns a resource client bound to a specific project. */
-    project(projectId: string): {
-        conversations: ConversationsResource;
-        contacts: ContactsResource;
-        kb: KbResource;
-        agent: AgentResource;
-        widget: WidgetResource;
-        integrations: IntegrationsResource;
-        webhooks: WebhooksResource;
-        forms: FormsResource;
-        beacons: BeaconsResource;
-    };
+    /** Returns a resource client bundle bound to a specific project. */
+    project(projectId: string): ProjectScopedResources;
     /** Org-scoped resources. */
-    org(orgId: string): {
-        projects: ProjectsResource;
-    };
+    org(orgId: string): OrgScopedResources;
     get conversations(): ConversationsResource;
     get contacts(): ContactsResource;
     get kb(): KbResource;
@@ -661,9 +928,15 @@ declare class RogerIQ {
     get webhooks(): WebhooksResource;
     get forms(): FormsResource;
     get beacons(): BeaconsResource;
+    get drafts(): DraftsResource;
+    get memory(): MemoryResource;
+    get approvals(): ApprovalsResource;
+    get analytics(): AnalyticsResource;
     get projects(): ProjectsResource;
+    private getDefaultProjectResources;
+    private getDefaultOrgResources;
     private requireProjectId;
     private requireOrgId;
 }
 
-export { type AgentMode, type AgentStatus, type ApiErrorBody, type ArticleStatus, type Channel, type Contact, type Conversation, type ConversationStatus, type Integration, type IntegrationStatus, type KbArticle, type Message, type PaginatedResult, type Priority, type Project, type RateLimitInfo, type RequestInitLike, type RequestMeta, RogerIQ, RogerIQError, type RogerIQOptions, type Scope, type Webhook, signWebhookPayload, verifyWebhookSignature };
+export { type AgentConfidenceDetails, type AgentMode, type AgentModelInfo, AgentResource, type AgentRespondResult, type AgentStatus, type AgentStreamEvent, type AiDraft, type AiDraftSource, type AnalyticsOverview, AnalyticsResource, type ApiErrorBody, ApprovalsResource, type ArticleStatus, BeaconsResource, type Channel, type Contact, ContactsResource, type Conversation, type ConversationChannel, type ConversationStatus, ConversationsResource, type CustomerMemory, DraftsResource, FormsResource, type Integration, type IntegrationStatus, IntegrationsResource, type KbArticle, KbResource, MemoryResource, type Message, type OrgScopedResources, type PaginatedResult, type PendingApproval, type Priority, type Project, type ProjectMemoryEntry, type ProjectScopedResources, ProjectsResource, type RateLimitInfo, type RequestInitLike, type RequestMeta, RogerIQ, RogerIQError, type RogerIQOptions, type Scope, type VerifyWebhookOptions, type Webhook, WebhooksResource, WidgetResource, signWebhookPayload, verifyWebhookSignature };

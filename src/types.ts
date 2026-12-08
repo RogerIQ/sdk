@@ -1,9 +1,35 @@
 // Shared type surface. Kept loose where the API allows extension.
 
-export type Channel = "email" | "chat" | "slack" | "discord" | "telegram" | "api" | "widget";
-export type ConversationStatus = "open" | "snoozed" | "resolved" | "closed";
+export type ConversationChannel =
+  | "email"
+  | "chat"
+  | "widget"
+  | "slack"
+  | "discord"
+  | "telegram"
+  | "api"
+  | "form"
+  | "sms"
+  | "whatsapp"
+  | "facebook"
+  | "instagram"
+  | "twitter"
+  | "voice";
+
+/** Backwards-compatible alias for ConversationChannel. */
+export type Channel = ConversationChannel;
+
+export type ConversationStatus =
+  | "open"
+  | "pending"
+  | "snoozed"
+  | "resolved"
+  | "closed"
+  | "spam"
+  | "deleted";
+
 export type Priority = "low" | "normal" | "high" | "urgent";
-export type AgentMode = "autopilot" | "copilot" | "assist";
+export type AgentMode = "autopilot" | "copilot" | "assist" | "off";
 export type ArticleStatus = "draft" | "published" | "archived";
 export type Scope = "read" | "write" | "admin" | string;
 export type IntegrationStatus = "active" | "paused" | "disconnected" | "error";
@@ -15,10 +41,11 @@ export interface Conversation {
   subject: string | null;
   status: ConversationStatus;
   priority: Priority;
-  channel: Channel;
+  channel: ConversationChannel;
   assigned_to: string | null;
   tags: string[];
   ai_resolved: boolean;
+  snoozed_until?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -99,6 +126,149 @@ export interface AgentStatus {
     output_tokens: number;
     cost_usd: number;
   };
+}
+
+export interface AgentModelInfo {
+  id: string;
+  name: string;
+  provider: string;
+  contextLength?: number;
+  context_length?: number;
+  inputPrice?: number;
+  outputPrice?: number;
+  [extra: string]: unknown;
+}
+
+export type AgentStreamEvent =
+  | {
+      type: "chunk";
+      content: string;
+      raw?: Record<string, unknown>;
+    }
+  | {
+      type: "tool_status";
+      toolName: string;
+      status: "running" | "executed" | "pending_approval" | "failed" | string;
+      detail?: string;
+      actionId?: string;
+      raw?: Record<string, unknown>;
+    }
+  | {
+      type: "done";
+      content: string;
+      message_id?: string;
+      confidence?: number;
+      raw?: Record<string, unknown>;
+    }
+  | {
+      type: "error";
+      error: string;
+      code?: string;
+      raw?: Record<string, unknown>;
+    };
+
+export interface AiDraftSource {
+  title: string;
+  snippet?: string | null;
+  [extra: string]: unknown;
+}
+
+export interface AiDraft {
+  id: string;
+  conversation_id: string;
+  content: string;
+  confidence: number | null;
+  model: string | null;
+  status: "pending" | "approved" | "discarded" | string;
+  sources: AiDraftSource[];
+  created_at: string;
+  [extra: string]: unknown;
+}
+
+export interface ProjectMemoryEntry {
+  id: string;
+  project_id?: string;
+  title: string;
+  content: string;
+  category?: string | null;
+  status?: "active" | "pending" | string;
+  created_at?: string;
+  updated_at?: string;
+  [extra: string]: unknown;
+}
+
+export interface CustomerMemory {
+  contact_id?: string;
+  project_id?: string;
+  preferences?: Record<string, string>;
+  technical_context?: Record<string, string>;
+  history_summary?: string | null;
+  notes?: Array<string | { id?: string; note: string; created_at?: string }>;
+  updated_at?: string;
+  [extra: string]: unknown;
+}
+
+export interface PendingApproval {
+  id: string;
+  project_id?: string;
+  integration_id?: string;
+  conversation_id?: string | null;
+  action_type?: string;
+  action_params?: Record<string, unknown>;
+  provider?: string | null;
+  triggered_by?: string | null;
+  status: "pending" | "executing" | "executed" | "rejected" | "failed" | string;
+  approved_by?: string | null;
+  result?: unknown;
+  error_message?: string | null;
+  parameters?: Record<string, unknown>;
+  reason?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  [extra: string]: unknown;
+}
+
+export interface AnalyticsOverview {
+  period_days?: number;
+  days?: number;
+  start_date?: string;
+  end_date?: string;
+  conversations?: {
+    total: number;
+    open: number;
+    pending: number;
+    snoozed: number;
+    resolved: number;
+    closed: number;
+    ai_resolved: number;
+  };
+  resolution_rate?: number;
+  ai_resolution_rate?: number;
+  avg_first_response_seconds?: number | null;
+  avg_resolution_seconds?: number | null;
+  csat?: {
+    avg_score: number | null;
+    total_surveys: number;
+    total_responses: number;
+    response_rate: number;
+    distribution: Record<number, number>;
+  };
+  ai_usage?: {
+    calls: number;
+    cost_usd: number;
+  };
+  daily_volume?: Array<{
+    date: string;
+    conversations: number;
+    resolved: number;
+    ai_resolved: number;
+  }>;
+  total_conversations?: number;
+  open_conversations?: number;
+  resolved_conversations?: number;
+  ai_resolved_conversations?: number;
+  csat_average?: number | null;
+  [extra: string]: unknown;
 }
 
 export interface Integration {

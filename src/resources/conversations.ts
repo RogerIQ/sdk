@@ -33,6 +33,7 @@ export interface UpdateConversationBody {
   priority?: Priority;
   assigned_to?: string;
   tags?: string[];
+  snoozed_until?: string;
 }
 
 export interface SendMessageBody {
@@ -88,8 +89,28 @@ export class ConversationsResource {
 
   // Convenience helpers around update()
   resolve(id: string) { return this.update(id, { status: "resolved" }); }
-  snooze(id: string) { return this.update(id, { status: "snoozed" }); }
+  snooze(id: string, until?: string | Date) {
+    const body: UpdateConversationBody = { status: "snoozed" };
+    if (until !== undefined) {
+      body.snoozed_until = until instanceof Date ? until.toISOString() : until;
+    }
+    return this.update(id, body);
+  }
   assign(id: string, userId: string) { return this.update(id, { assigned_to: userId }); }
+
+  /** Walks every page of messages for a conversation; yields messages one at a time. */
+  async *listMessagesAll(
+    conversationId: string,
+    params: { cursor?: string; limit?: number } = {},
+  ): AsyncIterableIterator<Message> {
+    let cursor = params.cursor;
+    while (true) {
+      const page = await this.messages.list(conversationId, { ...params, cursor });
+      for (const item of page.data) yield item;
+      if (!page.has_more || !page.cursor) break;
+      cursor = page.cursor;
+    }
+  }
 
   // Messages nested under a conversation
   messages = {
@@ -103,6 +124,10 @@ export class ConversationsResource {
       );
       return raw as PaginatedResult<Message>;
     },
+    listAll: (
+      conversationId: string,
+      params: { cursor?: string; limit?: number } = {},
+    ): AsyncIterableIterator<Message> => this.listMessagesAll(conversationId, params),
     send: async (conversationId: string, body: SendMessageBody): Promise<Message> => {
       const { data } = await this.http.post<Message>(
         `/api/v1/projects/${this.projectId}/conversations/${conversationId}/messages`,

@@ -151,4 +151,73 @@ describe("RogerIQ client", () => {
       expect(e).toBeInstanceOf(RogerIQError);
     }
   });
+
+  it("bounds 429 retries to maxRetries (never loops infinitely)", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      jsonResponse({ error: "rate limited", code: "RATE_LIMITED", retry_after: 0 }, { status: 429 }),
+    );
+    const roger = new RogerIQ({
+      apiKey: "riq_test",
+      projectId: "prj_x",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(roger.conversations.get("con_1")).rejects.toMatchObject({
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfter: 0,
+    });
+    // 1 initial attempt + 2 retries = 3 total calls
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("honors Retry-After HTTP header as fallback when body omits retry_after", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { error: "too many requests", code: "RATE_LIMITED" },
+          { status: 429, headers: { "Retry-After": "0" } },
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse({ data: { id: "con_1" } }));
+
+    const roger = new RogerIQ({
+      apiKey: "riq_test",
+      projectId: "prj_x",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const conv = await roger.conversations.get("con_1");
+    expect(conv.id).toBe("con_1");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries transient 5xx and network errors up to maxRetries", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("socket hang up"))
+      .mockResolvedValueOnce(jsonResponse({ error: "bad gateway" }, { status: 502 }))
+      .mockResolvedValueOnce(jsonResponse({ data: { id: "con_1" } }));
+
+    const roger = new RogerIQ({
+      apiKey: "riq_test",
+      projectId: "prj_x",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const conv = await roger.conversations.get("con_1");
+    expect(conv.id).toBe("con_1");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("attaches a default timeout AbortSignal to fetch calls", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [] }));
+    const roger = new RogerIQ({
+      apiKey: "riq_test",
+      projectId: "prj_x",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    await roger.conversations.list();
+    const init = fetchMock.mock.calls[0]![1] as RequestInit;
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
 });

@@ -27,6 +27,12 @@ export interface SearchHit {
   [extra: string]: unknown;
 }
 
+export interface IngestUrlBody {
+  url: string;
+  category?: string;
+  status?: ArticleStatus;
+}
+
 export class KbResource {
   constructor(private http: HttpClient, private projectId: string) {}
 
@@ -36,6 +42,17 @@ export class KbResource {
       { query: params as Record<string, unknown> },
     );
     return raw as PaginatedResult<KbArticle>;
+  }
+
+  /** Walks every page of KB articles; yields articles one at a time. */
+  async *listAll(params: ListArticlesParams = {}): AsyncIterableIterator<KbArticle> {
+    let cursor = params.cursor;
+    while (true) {
+      const page = await this.list({ ...params, cursor });
+      for (const item of page.data) yield item;
+      if (!page.has_more || !page.cursor) break;
+      cursor = page.cursor;
+    }
   }
 
   async get(id: string): Promise<KbArticle> {
@@ -73,6 +90,14 @@ export class KbResource {
     const { data } = await this.http.get<SearchHit[]>(
       `/api/v1/projects/${this.projectId}/kb/search`,
       { query: { q: query } },
+    );
+    return data;
+  }
+
+  async ingestUrl(body: IngestUrlBody): Promise<KbArticle> {
+    const { data } = await this.http.post<KbArticle>(
+      `/api/v1/projects/${this.projectId}/kb/ingest-url`,
+      body,
     );
     return data;
   }

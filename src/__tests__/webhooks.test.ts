@@ -35,4 +35,80 @@ describe("webhook verification", () => {
     expect(await verifyWebhookSignature("body", null, SECRET)).toBe(false);
     expect(await verifyWebhookSignature("body", undefined, SECRET)).toBe(false);
   });
+
+  it("accepts fresh timestamps within default tolerance (300s)", async () => {
+    const payload = JSON.stringify({ event: "message.created", id: "evt_ts" });
+    const sig = await signWebhookPayload(payload, SECRET);
+    const nowMs = 1_700_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+
+    expect(
+      await verifyWebhookSignature(payload, sig, SECRET, {
+        timestamp: String(nowSec - 60),
+        nowMs,
+      }),
+    ).toBe(true);
+    expect(
+      await verifyWebhookSignature(payload, sig, SECRET, {
+        timestamp: nowSec + 120,
+        nowMs,
+      }),
+    ).toBe(true);
+    expect(
+      await verifyWebhookSignature(payload, sig, SECRET, {
+        timestamp: nowMs - 10_000,
+        nowMs,
+      }),
+    ).toBe(true);
+    expect(
+      await verifyWebhookSignature(payload, sig, SECRET, {
+        timestamp: new Date(nowMs - 30_000).toISOString(),
+        nowMs,
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects expired, far-future, null, or unparseable timestamps", async () => {
+    const payload = JSON.stringify({ event: "message.created", id: "evt_replay" });
+    const sig = await signWebhookPayload(payload, SECRET);
+    const nowMs = 1_700_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+
+    // Expired (> 300s old)
+    expect(
+      await verifyWebhookSignature(payload, sig, SECRET, {
+        timestamp: String(nowSec - 301),
+        nowMs,
+      }),
+    ).toBe(false);
+
+    // Far future (> custom tolerance 60s)
+    expect(
+      await verifyWebhookSignature(payload, sig, SECRET, {
+        timestamp: nowSec + 61,
+        toleranceSeconds: 60,
+        nowMs,
+      }),
+    ).toBe(false);
+
+    // Missing / null / garbage timestamp
+    expect(
+      await verifyWebhookSignature(payload, sig, SECRET, {
+        timestamp: null,
+        nowMs,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyWebhookSignature(payload, sig, SECRET, {
+        timestamp: "not-a-timestamp",
+        nowMs,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyWebhookSignature(payload, sig, SECRET, {
+        timestamp: "",
+        nowMs,
+      }),
+    ).toBe(false);
+  });
 });
